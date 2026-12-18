@@ -13,6 +13,19 @@
     let captureArrows = false;
     let musicVolume = 0.7;
     let musicMuted = false;
+    let musicPaused = false;
+
+    const BG_PLAYLIST = [
+        "assets/audio/daydreaming.mp3",
+        "assets/audio/land-of-the-rising-sun-2.mp3"
+    ];
+    let bgAudio = null;
+    let bgTrackIndex = 0;
+    let bgUnlocked = false;
+    let bossMusic = null;
+    let sessionFinished = false;
+    const playingVideos = new Set();
+    const activeSounds = new Set();
 
     const gameState = {
         coins: 0,
@@ -136,13 +149,17 @@
             video.volume = typeof screen.videoVolume === "number" ? screen.videoVolume : 0.5;
             videoBlock.appendChild(video);
 
+            watchVideoAudio(video);
+            playingVideos.add(video);
+            syncBackgroundMusic();
+
             const playPromise = video.play();
             if (playPromise) {
-                playPromise.catch(function () {});
+                playPromise.catch(function () {
+                    playingVideos.delete(video);
+                    syncBackgroundMusic();
+                });
             }
-            cleanupFns.push(function () {
-                video.pause();
-            });
 
             content.appendChild(videoBlock);
         }
@@ -702,6 +719,7 @@
             video.playsInline = true;
             video.preload = "metadata";
             wrap.appendChild(video);
+            watchVideoAudio(video);
 
             if (screen.twitchClip) {
                 const link = document.createElement("a");
@@ -1146,15 +1164,179 @@
 
     const SPEAKER_ON_SVG = '<svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z"/></svg>';
     const SPEAKER_OFF_SVG = '<svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M3 9v6h4l5 5V4L7 9H3zm13.6 3l2.7-2.7-1.4-1.4-2.7 2.7-2.7-2.7-1.4 1.4 2.7 2.7-2.7 2.7 1.4 1.4 2.7-2.7 2.7 2.7 1.4-1.4-2.7-2.7z"/></svg>';
+    const PAUSE_SVG = '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>';
+    const PLAY_SVG = '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>';
+
+    function currentTrackVolume() {
+        return musicMuted ? 0 : musicVolume;
+    }
+
+    function syncBackgroundMusic() {
+        if (!bgAudio) {
+            return;
+        }
+        bgAudio.volume = currentTrackVolume();
+        const blocked = sessionFinished || musicPaused || !bgUnlocked || !!bossMusic || playingVideos.size > 0 || activeSounds.size > 0;
+        if (blocked) {
+            if (!bgAudio.paused) {
+                bgAudio.pause();
+            }
+            return;
+        }
+        if (bgAudio.paused) {
+            const playPromise = bgAudio.play();
+            if (playPromise) {
+                playPromise.catch(function () {});
+            }
+        }
+    }
+
+    function syncMusicVolumes() {
+        if (bgAudio) {
+            bgAudio.volume = currentTrackVolume();
+        }
+        if (bossMusic) {
+            bossMusic.volume = currentTrackVolume();
+            if (musicPaused || sessionFinished) {
+                if (!bossMusic.paused) {
+                    bossMusic.pause();
+                }
+            } else if (bossMusic.paused) {
+                const playPromise = bossMusic.play();
+                if (playPromise) {
+                    playPromise.catch(function () {});
+                }
+            }
+        }
+        activeSounds.forEach(function (audio) {
+            audio.volume = currentTrackVolume();
+        });
+        syncBackgroundMusic();
+    }
+
+    function unlockBackgroundMusic() {
+        if (bgUnlocked) {
+            return;
+        }
+        bgUnlocked = true;
+        document.removeEventListener("pointerdown", unlockBackgroundMusic);
+        document.removeEventListener("keydown", unlockBackgroundMusic);
+        syncBackgroundMusic();
+    }
+
+    function initBackgroundMusic() {
+        if (!BG_PLAYLIST.length) {
+            return;
+        }
+        bgAudio = new Audio(BG_PLAYLIST[bgTrackIndex]);
+        bgAudio.preload = "auto";
+        bgAudio.volume = currentTrackVolume();
+        bgAudio.addEventListener("ended", function () {
+            bgTrackIndex = (bgTrackIndex + 1) % BG_PLAYLIST.length;
+            bgAudio.src = BG_PLAYLIST[bgTrackIndex];
+            syncBackgroundMusic();
+        });
+
+        document.addEventListener("pointerdown", unlockBackgroundMusic);
+        document.addEventListener("keydown", unlockBackgroundMusic);
+
+        const playPromise = bgAudio.play();
+        if (playPromise) {
+            playPromise.then(function () {
+                bgUnlocked = true;
+                document.removeEventListener("pointerdown", unlockBackgroundMusic);
+                document.removeEventListener("keydown", unlockBackgroundMusic);
+                syncBackgroundMusic();
+            }).catch(function () {});
+        }
+    }
+
+    function watchVideoAudio(video) {
+        function onPlay() {
+            playingVideos.add(video);
+            syncBackgroundMusic();
+        }
+
+        function onStop() {
+            playingVideos.delete(video);
+            syncBackgroundMusic();
+        }
+
+        video.addEventListener("play", onPlay);
+        video.addEventListener("pause", onStop);
+        video.addEventListener("ended", onStop);
+
+        cleanupFns.push(function () {
+            video.removeEventListener("play", onPlay);
+            video.removeEventListener("pause", onStop);
+            video.removeEventListener("ended", onStop);
+            playingVideos.delete(video);
+            video.pause();
+            syncBackgroundMusic();
+        });
+    }
+
+    function playSound(src) {
+        const audio = new Audio(src);
+        audio.volume = currentTrackVolume();
+        activeSounds.add(audio);
+        syncBackgroundMusic();
+
+        function onDone() {
+            activeSounds.delete(audio);
+            syncBackgroundMusic();
+        }
+
+        audio.addEventListener("ended", onDone);
+        audio.addEventListener("pause", onDone);
+
+        const playPromise = audio.play();
+        if (playPromise) {
+            playPromise.catch(function () {
+                onDone();
+            });
+        }
+
+        cleanupFns.push(function () {
+            audio.removeEventListener("ended", onDone);
+            audio.removeEventListener("pause", onDone);
+            activeSounds.delete(audio);
+            audio.pause();
+            audio.currentTime = 0;
+        });
+    }
 
     function playMusic(src) {
         const audio = new Audio(src);
         audio.loop = true;
-        audio.volume = musicMuted ? 0 : musicVolume;
-        const playPromise = audio.play();
-        if (playPromise) {
-            playPromise.catch(function () {});
+        audio.volume = currentTrackVolume();
+        bossMusic = audio;
+        syncBackgroundMusic();
+
+        if (!musicPaused && !sessionFinished) {
+            const playPromise = audio.play();
+            if (playPromise) {
+                playPromise.catch(function () {});
+            }
         }
+
+        cleanupFns.push(function () {
+            audio.pause();
+            audio.currentTime = 0;
+            if (bossMusic === audio) {
+                bossMusic = null;
+            }
+            syncBackgroundMusic();
+        });
+    }
+
+    function initVolumeControl() {
+        const wrapper = document.createElement("div");
+        wrapper.className = "music-controls";
+
+        const pauseBtn = document.createElement("button");
+        pauseBtn.type = "button";
+        pauseBtn.className = "music-pause-btn";
 
         const box = document.createElement("div");
         box.className = "volume-control";
@@ -1176,29 +1358,37 @@
             toggle.innerHTML = (musicMuted || musicVolume === 0) ? SPEAKER_OFF_SVG : SPEAKER_ON_SVG;
         }
 
+        function updatePauseBtn() {
+            pauseBtn.innerHTML = (musicPaused ? PLAY_SVG + "<span>Включить</span>" : PAUSE_SVG + "<span>Пауза</span>");
+            pauseBtn.setAttribute("aria-label", musicPaused ? "Включить музыку" : "Пауза музыки");
+        }
+
+        pauseBtn.addEventListener("click", function () {
+            musicPaused = !musicPaused;
+            syncMusicVolumes();
+            updatePauseBtn();
+        });
+
         toggle.addEventListener("click", function () {
             musicMuted = !musicMuted;
-            audio.volume = musicMuted ? 0 : musicVolume;
+            syncMusicVolumes();
             updateIcon();
         });
 
         slider.addEventListener("input", function () {
             musicVolume = Number(slider.value) / 100;
             musicMuted = musicVolume === 0;
-            audio.volume = musicVolume;
+            syncMusicVolumes();
             updateIcon();
         });
 
         box.appendChild(toggle);
         box.appendChild(slider);
-        document.body.appendChild(box);
+        wrapper.appendChild(pauseBtn);
+        wrapper.appendChild(box);
+        document.body.appendChild(wrapper);
         updateIcon();
-
-        cleanupFns.push(function () {
-            audio.pause();
-            audio.currentTime = 0;
-            box.remove();
-        });
+        updatePauseBtn();
     }
 
     function render() {
@@ -1244,6 +1434,12 @@
         if (screen.music) {
             playMusic(screen.music);
         }
+
+        if (screen.sound) {
+            playSound(screen.sound);
+        }
+
+        syncBackgroundMusic();
 
         SCREENS.forEach(function (s, index) {
             if (s.hidden) {
@@ -1355,6 +1551,11 @@
     }
 
     function finish() {
+        sessionFinished = true;
+        if (bossMusic) {
+            bossMusic.pause();
+        }
+        syncBackgroundMusic();
         window.close();
 
         const overlay = document.createElement("div");
@@ -1405,5 +1606,7 @@
         }
     });
 
+    initVolumeControl();
+    initBackgroundMusic();
     render();
 })();

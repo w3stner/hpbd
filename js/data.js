@@ -155,6 +155,7 @@ const SCREENS = [
         large: true,
         title: "Вы получаете кота в мешке и двадцать тысяч золотых!",
         image: "assets/images/treasure.jpg",
+        sound: "assets/audio/victory.mp3",
         choices: [
             { label: "Забрать", goTo: "next" }
         ]
